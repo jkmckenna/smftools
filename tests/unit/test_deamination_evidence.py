@@ -12,8 +12,11 @@ each of which was reached by getting it wrong first:
    only events over-called chimeras ~300x on the `251105` pilot (5,965 against
    the 18 the scalar method finds), because 3 stray `G->A` among 651 retained
    Gs formed a "run".
-2. Conversion efficiency is estimated per read. It *is* the footprint signal, so
-   a fixed value reads protection as a strand switch.
+2. Conversion efficiency is not a global constant: it *is* the footprint signal.
+   It is estimated per library from pure molecules (`estimate_library_rates`),
+   not per read -- per-read rates dilute on a chimera, where both strands convert
+   at about half rate, and hide the switch. A protected stretch retains its Cs
+   and Gs alike, so it favours neither strand and is not read as a switch.
 3. The number of change points is inferred from a penalty, not assumed. Long
    reads may carry several joins.
 """
@@ -25,6 +28,7 @@ import pytest
 from smftools.preprocessing.deamination_evidence import (
     deamination_substitutions,
     estimate_conversion_rates,
+    estimate_library_rates,
     observe_read_deamination,
     segment_deamination,
 )
@@ -193,3 +197,76 @@ def test_summary_carries_the_evidence_for_redecision():
     assert summary.n_observations > 0
     assert 0.0 < summary.efficiency <= 1.0
     assert 0.0 < summary.error_rate < summary.efficiency
+
+
+# --- library rates (`deaminase_segment_rates = "library"`) --------------------
+
+WIDE = "CG" * 400
+
+
+def _strand(n: int, offset: int, strand: str, every: int) -> str:
+    """A stretch from one strand on ``WIDE`` converting every ``every``-th substrate site."""
+    out = []
+    for index in range(offset, offset + n):
+        base = WIDE[index]
+        substrate = (base == "C" and strand == "top") or (base == "G" and strand == "bottom")
+        converted = substrate and (index // 2) % every == 0
+        out.append({"C": "T", "G": "A"}[base] if converted else base)
+    return "".join(out)
+
+
+def _observe_wide(read: str):
+    subs = deamination_substitutions("deaminase", ["5mC"])
+    return observe_read_deamination(WIDE, dict(enumerate(read)), subs)
+
+
+def test_library_rates_pool_pure_molecules():
+    pure = [_observe_wide(_strand(800, 0, strand, 4)) for strand in ("top", "bottom")]
+    efficiency, error = estimate_library_rates(pure, min_converted=5)
+    assert efficiency == pytest.approx(0.25, abs=0.01)
+    assert error < 0.01
+
+
+def test_library_rates_skip_mixed_molecules():
+    """A chimera must not feed the rates it is judged against."""
+    pure = [_observe_wide(_strand(800, 0, "top", 4))]
+    chimera = _observe_wide(_strand(400, 0, "top", 4) + _strand(400, 400, "bottom", 4))
+    assert estimate_library_rates([*pure, chimera], min_converted=5) == estimate_library_rates(
+        pure, min_converted=5
+    )
+
+
+def test_per_read_rates_hide_a_chimera_that_library_rates_find():
+    """The dilution that motivated library rates: at 25 % conversion a half-top,
+    half-bottom molecule's own rates converge and no switch beats the penalty."""
+    chimera = _observe_wide(_strand(400, 0, "top", 4) + _strand(400, 400, "bottom", 4))
+    pure = [_observe_wide(_strand(800, 0, strand, 4)) for strand in ("top", "bottom")]
+    rates = estimate_library_rates(pure, min_converted=5)
+    assert segment_deamination(chimera, penalty_scale=3.0)[1].is_chimeric is False
+    called = segment_deamination(chimera, penalty_scale=3.0, rates=rates)[1]
+    assert called.is_chimeric is True
+    assert len(called.switch_positions) == 1
+
+
+def test_library_rates_keep_pure_molecules_pure():
+    pure = [_observe_wide(_strand(800, 0, strand, 4)) for strand in ("top", "bottom")]
+    rates = estimate_library_rates(pure, min_converted=5)
+    for observations in pure:
+        assert segment_deamination(observations, rates=rates)[1].is_chimeric is False
+
+
+# --- minority fast path (`deaminase_segment_min_minority_events`) -------------
+
+
+def test_fast_path_matches_the_search_on_a_pure_read():
+    observations = _observe(_top(120))
+    full = segment_deamination(observations)
+    fast = segment_deamination(observations, min_minority_events=4)
+    assert fast[1].is_chimeric is full[1].is_chimeric is False
+    assert fast[1].dominant_strand == full[1].dominant_strand == "top"
+    assert fast[1].segment_count == 1
+
+
+def test_fast_path_still_searches_a_supported_switch():
+    observations = _observe(_top(60) + _bottom(60, offset=60))
+    assert segment_deamination(observations, min_minority_events=4)[1].is_chimeric is True

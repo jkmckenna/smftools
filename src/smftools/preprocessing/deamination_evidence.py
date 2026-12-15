@@ -202,6 +202,55 @@ def estimate_conversion_rates(
     return efficiency, error
 
 
+def estimate_library_rates(
+    observation_sets: Iterable[Sequence[DeaminationObservation]],
+    *,
+    min_dominance: float = 0.9,
+    min_converted: int = 10,
+) -> tuple[float, float]:
+    """Pooled (efficiency, error) for a library, from its pure molecules.
+
+    Per-read estimation (`estimate_conversion_rates`) is diluted exactly where it
+    matters: on a half-top, half-bottom chimera each strand's substrate converts
+    at about half the true rate, so efficiency and error converge and no change
+    point beats the penalty. On the `251216` DAF pool that hid 42 % of the chimeras
+    the scalar vote already flags; pooled library rates find all of them while
+    calling 0.3 % of an unconverted no-enzyme library (penalty 3).
+
+    A molecule contributes when at least ``min_converted`` of its sites converted
+    and ``min_dominance`` of the conversions sit on one strand -- a pure molecule,
+    whose own strand gives efficiency and whose other strand gives error. Retained
+    positions on its own strand stay in the denominator: footprints are part of
+    the library's conversion efficiency, not evidence against it.
+    """
+    own_converted = own_total = other_converted = other_total = 0
+    for observations in observation_sets:
+        counts = {"top": [0, 0], "bottom": [0, 0]}
+        for observation in observations:
+            entry = counts.setdefault(observation.strand, [0, 0])
+            entry[0] += int(observation.converted)
+            entry[1] += 1
+        converted = sum(value[0] for value in counts.values())
+        if converted < min_converted:
+            continue
+        own = max(counts, key=lambda strand: counts[strand][0])
+        if counts[own][0] < min_dominance * converted:
+            continue
+        for strand, (n_converted, n_total) in counts.items():
+            if strand == own:
+                own_converted, own_total = own_converted + n_converted, own_total + n_total
+            else:
+                other_converted, other_total = other_converted + n_converted, other_total + n_total
+    if not own_total:
+        return MIN_EFFICIENCY, MIN_ERROR
+    efficiency = min(MAX_EFFICIENCY, max(MIN_EFFICIENCY, own_converted / own_total))
+    error = other_converted / other_total if other_total else MIN_ERROR
+    error = min(MAX_ERROR, max(MIN_ERROR, error))
+    if error >= efficiency:
+        error = max(MIN_ERROR, min(error, efficiency / 2))
+    return efficiency, error
+
+
 class _CostModel:
     """O(1) segment cost from prefix sums.
 
@@ -266,6 +315,7 @@ def segment_deamination(
     penalty_scale: float = 3.0,
     min_segment_size: int = 3,
     rates: tuple[float, float] | None = None,
+    min_minority_events: int = 0,
 ) -> tuple[tuple[DeaminationSegment, ...], DeaminationSummary]:
     """Split a read into strand segments by penalized binary segmentation.
 
@@ -275,12 +325,44 @@ def segment_deamination(
     reads may carry several joins, which a fixed two-segment model cannot
     express, and the penalty rather than a segment count decides how many are
     justified.
+
+    ``rates`` fixes (efficiency, error) -- pass `estimate_library_rates` for a
+    library; ``None`` estimates them from the read itself. ``min_minority_events``
+    skips the search for reads with fewer conversions than that on their second
+    strand: they cannot hold a supported switch, and on real libraries they are
+    the large majority, which is what makes the lane affordable by default.
     """
     if not observations:
         empty = DeaminationSummary(0, MIN_EFFICIENCY, MIN_ERROR, 0, (), None, (), False)
         return (), empty
     efficiency, error_rate = rates if rates is not None else estimate_conversion_rates(observations)
     ordered = sorted(observations, key=lambda item: item.position)
+    if min_minority_events > 0:
+        converted: dict[str, int] = {}
+        for observation in ordered:
+            if observation.converted:
+                converted[observation.strand] = converted.get(observation.strand, 0) + 1
+        if len(converted) < 2 or min(converted.values()) < min_minority_events:
+            # Too few conversions on a second strand for any supported switch: one
+            # segment, its strand the better fit, no change-point search.
+            _cost, strand = _CostModel(ordered, efficiency, error_rate).cost(0, len(ordered))
+            segment = DeaminationSegment(
+                start=ordered[0].position,
+                end=ordered[-1].position,
+                strand=str(strand),
+                n_observations=len(ordered),
+                n_converted=sum(1 for item in ordered if item.converted),
+            )
+            return (segment,), DeaminationSummary(
+                n_observations=len(ordered),
+                efficiency=efficiency,
+                error_rate=error_rate,
+                segment_count=1,
+                strands_present=(str(strand),),
+                dominant_strand=str(strand),
+                switch_positions=(),
+                is_chimeric=False,
+            )
     penalty = float(penalty_scale) * math.log(max(len(ordered), 2))
     minimum = max(1, int(min_segment_size))
     model = _CostModel(ordered, efficiency, error_rate)

@@ -37,6 +37,7 @@ from ..logging_utils import get_logger
 from .deamination_evidence import (
     DeaminationSubstitution,
     deamination_substitutions,
+    estimate_library_rates,
     observe_read_deamination,
     segment_deamination,
 )
@@ -83,6 +84,8 @@ def _execute_deamination_batch(
     substitutions: tuple[DeaminationSubstitution, ...],
     penalty_scale: float,
     min_segment: int,
+    rates: tuple[float, float] | None = None,
+    min_minority_events: int = 0,
 ) -> tuple[list[dict], list[dict], list[dict]]:
     """Segment one batch of reads. Module-level and picklable for the pool.
 
@@ -101,7 +104,11 @@ def _execute_deamination_batch(
             reference_sequence, observed, substitutions, excluded_positions=excluded
         )
         read_segments, summary = segment_deamination(
-            observations, penalty_scale=penalty_scale, min_segment_size=min_segment
+            observations,
+            penalty_scale=penalty_scale,
+            min_segment_size=min_segment,
+            rates=rates,
+            min_minority_events=min_minority_events,
         )
         common = {
             EXPERIMENT_UID_COLUMN: experiment_uid,
@@ -296,6 +303,28 @@ def append_deamination_annotations(obs_path, deamination_obs_path) -> "Path":
     return obs_path
 
 
+def _calibrate_library_rates(batches, *, n_batches: int, n_reads: int) -> tuple[float, float]:
+    """Library (efficiency, error) from up to ``n_reads`` reads spread over every batch.
+
+    Taking the first reads of each batch rather than the first ``n_reads`` of the run
+    spreads the sample over shards, references and barcodes, which a run-ordered
+    prefix would not.
+    """
+    per_batch = max(1, -(-n_reads // max(1, n_batches)))
+    observation_sets = []
+    for batch in batches:
+        rows, _strand, sequence, _uid, excluded, substitutions, *_rest = batch
+        excluded_set = set(excluded)
+        for _read_id, _molecule_uid, cigar, reference_start, read_sequence in rows[:per_batch]:
+            observed = _observed_bases_from_parts(read_sequence, cigar, reference_start)
+            observation_sets.append(
+                observe_read_deamination(
+                    sequence, observed, substitutions, excluded_positions=excluded_set
+                )
+            )
+    return estimate_library_rates(observation_sets)
+
+
 def execute_partitioned_deamination(
     spine_path: str | Path,
     output_dir: str | Path,
@@ -321,6 +350,11 @@ def execute_partitioned_deamination(
 
     penalty_scale = float(getattr(cfg, "deaminase_segment_penalty_scale", 3.0) or 3.0)
     min_segment = max(1, int(getattr(cfg, "deaminase_segment_min_observations", 3) or 1))
+    rate_mode = str(getattr(cfg, "deaminase_segment_rates", "library") or "library").lower()
+    if rate_mode not in {"library", "read"}:
+        raise ValueError(f"deaminase_segment_rates must be 'library' or 'read', not {rate_mode!r}")
+    calibration_reads = max(1, int(getattr(cfg, "deaminase_rate_calibration_reads", 2000) or 2000))
+    min_minority = max(0, int(getattr(cfg, "deaminase_segment_min_minority_events", 4) or 0))
     excluded = {
         str(reference): set(int(position) for position in positions)
         for reference, positions in (excluded_positions_by_reference or {}).items()
@@ -342,6 +376,9 @@ def execute_partitioned_deamination(
         raise ValueError(f"raw spine lacks deamination identity columns: {sorted(missing)}")
 
     batch_size = max(1, int(getattr(cfg, "deaminase_segment_batch_reads", 250) or 250))
+    # (efficiency, error) shared by every batch; None = per read. Filled by the
+    # calibration pass below, read by the generator when it builds each batch.
+    library_rates: list[tuple[float, float] | None] = [None]
 
     def _iter_batches(*, with_payload: bool = True):
         """Yield one segmentation batch at a time, reading one shard per group.
@@ -418,6 +455,8 @@ def execute_partitioned_deamination(
                     tuple(substitutions),
                     penalty_scale,
                     min_segment,
+                    library_rates[0],
+                    min_minority,
                 )
 
     root = output_dir / DEAMINATION_SUBDIR
@@ -437,6 +476,11 @@ def execute_partitioned_deamination(
         chimeric_count[0] += sum(1 for row in summaries if row.get(CHIMERA_COLUMN))
 
     n_batches = sum(1 for _ in _iter_batches(with_payload=False))
+    if rate_mode == "library" and n_batches:
+        library_rates[0] = _calibrate_library_rates(
+            _iter_batches(), n_batches=n_batches, n_reads=calibration_reads
+        )
+        logger.info("Deamination library rates: efficiency %.3f, error %.4f", *library_rates[0])
     if n_batches == 1 or getattr(cfg, "threads", 1) in (None, 1):
         # Sequential streams both ways too: one batch in, one batch straight out.
         for index, batch in enumerate(_iter_batches()):
@@ -462,11 +506,12 @@ def execute_partitioned_deamination(
     }
     logger.info(
         "Deamination evidence: %d molecule(s), %d observation(s), %d segment(s), %d chimeric "
-        "(penalty_scale=%.1f)",
+        "(penalty_scale=%.1f, rates=%s)",
         summaries_sink.n_rows,
         events_sink.n_rows,
         segments_sink.n_rows,
         chimeric_count[0],
         penalty_scale,
+        rate_mode,
     )
     return outputs
