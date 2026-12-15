@@ -782,9 +782,7 @@ def test_deaminase_chimera_filter_stage_post_dedup_flags_without_removing(tmp_pa
     cfg = _deaminase_cfg()
     cfg.deaminase_chimera_filter_stage = "post_dedup"
 
-    outputs = execute_partitioned_preprocessing(
-        raw["spine"], cfg, tmp_path / "preprocess_outputs"
-    )
+    outputs = execute_partitioned_preprocessing(raw["spine"], cfg, tmp_path / "preprocess_outputs")
 
     obs = pd.read_parquet(outputs["obs"]).set_index("read_id")
     # Still labelled ...

@@ -2255,9 +2255,7 @@ class ExperimentConfig:
             str(merged.get("deaminase_chimera_filter_stage", "read_qc")).strip().lower()
         )
         if deaminase_chimera_filter_stage not in {"read_qc", "post_dedup"}:
-            raise ValueError(
-                "deaminase_chimera_filter_stage must be one of: read_qc, post_dedup"
-            )
+            raise ValueError("deaminase_chimera_filter_stage must be one of: read_qc, post_dedup")
         requested_variant_mode = str(merged.get("variant_analysis_mode", "auto")).strip().lower()
         if requested_variant_mode not in {"auto", "off", "report", "filter"}:
             raise ValueError("variant_analysis_mode must be one of: auto, off, report, filter")
