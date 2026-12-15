@@ -762,6 +762,41 @@ def test_partitioned_executor_labels_deaminase_pcr_chimeras(tmp_path):
     assert spine.obs["passes_read_qc"].to_dict() == {"read1": False, "read2": False}
 
 
+def test_deaminase_chimera_filter_stage_post_dedup_flags_without_removing(tmp_path):
+    """`post_dedup` records the chimera but leaves read QC alone.
+
+    read1 is a chimera that would otherwise pass length/quality/mapping (see
+    `_deaminase_frame`), so under the default `read_qc` stage it fails read QC
+    purely for being chimeric -- asserted by
+    `test_partitioned_executor_labels_deaminase_pcr_chimeras`. Here the same read
+    must keep its label and its QC verdict, which is what lets a chimera
+    frequency be reported at each processing stage.
+    """
+    raw = write_raw_store(
+        _deaminase_frame(),
+        tmp_path / "raw_outputs",
+        reference_lengths={"ref_top": 12},
+        analysis_mode="locus",
+        extra_uns={"References": {"ref_FASTA_sequence": "ACGCGTACGTAC"}},
+    )
+    cfg = _deaminase_cfg()
+    cfg.deaminase_chimera_filter_stage = "post_dedup"
+
+    outputs = execute_partitioned_preprocessing(raw["spine"], cfg, tmp_path / "preprocess_outputs")
+
+    obs = pd.read_parquet(outputs["obs"]).set_index("read_id")
+    # Still labelled ...
+    assert obs["deaminase_PCR_chimera"].to_dict() == {"read1": True, "read2": False}
+    # ... but no longer ANDed out of read QC. read1 now passes, which is the whole
+    # point: being chimeric was the only thing failing it. read2 still fails, on the
+    # length/quality/mapping filters, so the two outcomes are distinguishable --
+    # under the default stage both are False and the cause is indistinguishable.
+    assert obs["passes_read_qc"].to_dict() == {"read1": True, "read2": False}
+
+    spine, _ = safe_read_h5ad(outputs["spine"])
+    assert spine.obs["deaminase_PCR_chimera"].to_dict() == {"read1": True, "read2": False}
+
+
 def test_partitioned_executor_writes_derived_layers_context_and_reduced_coverage(tmp_path):
     raw = write_raw_store(
         _frame(),

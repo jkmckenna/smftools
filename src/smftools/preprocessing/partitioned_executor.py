@@ -507,9 +507,14 @@ def write_read_qc_sidecar(spine, cfg, output_path: str | Path) -> Path:
        ``ga_event_count``, ``strand_segment_purity`` thresholded by
        ``deaminase_chimera_min_events_per_span``,
        ``deaminase_chimera_min_segment_purity``,
-       ``deaminase_chimera_max_single_strand_fraction``) are ANDed out of
-       ``passes_read_qc`` too, and recorded separately on
-       ``obs["deaminase_PCR_chimera"]`` for inspection.
+       ``deaminase_chimera_max_single_strand_fraction``) are recorded on
+       ``obs["deaminase_PCR_chimera"]``, and -- when
+       ``deaminase_chimera_filter_stage`` is ``"read_qc"``, the default -- ANDed
+       out of ``passes_read_qc`` too, i.e. removed before dedup. Set it to
+       ``"post_dedup"`` to flag without removing, so the chimeras survive QC and
+       dedup carrying the flag and their frequency can be reported at each stage;
+       removal is then the consumer's job, and note the ``filter_mask`` remark at
+       the end of this docstring.
     2. ``append_modification_qc_mask`` -> ``obs["passes_modification_qc"]``
        (``filter_reads_on_modification_thresholds``: per-site-type modification
        fraction thresholds plus ``min_valid_fraction_positions_in_read_vs_ref``)
@@ -525,6 +530,12 @@ def write_read_qc_sidecar(spine, cfg, output_path: str | Path) -> Path:
     chain (or ``passes_qc`` alone, if dedup hasn't run) are ever included in a
     task's ``read_ids`` -- reads failing any step never reach spatial/HMM
     materialization, not merely get flagged.
+
+    Consequence of ``deaminase_chimera_filter_stage="post_dedup"``: because that
+    mask no longer fails chimeric reads at step 1, they pass ``passes_dedup`` and
+    so do reach spatial/HMM materialization. That is intended -- it is what makes
+    them countable at each stage -- but a caller fitting models on these stages
+    must exclude ``obs["deaminase_PCR_chimera"]`` itself.
     """
     from .filter_reads_on_cigar_indels import filter_reads_on_cigar_indels
     from .filter_reads_on_length_quality_mapping import (
@@ -591,7 +602,13 @@ def write_read_qc_sidecar(spine, cfg, output_path: str | Path) -> Path:
                 min_segment_purity=cfg.deaminase_chimera_min_segment_purity,
                 max_single_strand_fraction=cfg.deaminase_chimera_max_single_strand_fraction,
             )
-            output["passes_read_qc"] = output["passes_read_qc"] & ~output["deaminase_PCR_chimera"]
+            # Under "post_dedup" the flag is recorded but not applied here, so the
+            # chimeras survive QC and dedup and a frequency can be reported at each
+            # stage. Removal then belongs to the consumer.
+            if str(getattr(cfg, "deaminase_chimera_filter_stage", "read_qc")) == "read_qc":
+                output["passes_read_qc"] = (
+                    output["passes_read_qc"] & ~output["deaminase_PCR_chimera"]
+                )
 
     output_path = Path(output_path)
     output_path.parent.mkdir(parents=True, exist_ok=True)

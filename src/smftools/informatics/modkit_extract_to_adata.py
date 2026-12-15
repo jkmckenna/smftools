@@ -2862,9 +2862,19 @@ def modkit_extract_to_adata(
         # Dorado backend but no double-barcoded demux summary is available (e.g.
         # skip_bam_split=True never produced per-end BM scoring). Nothing to derive
         # demux_type from, so skip annotation the same way the smftools-backend branch does.
-        logger.info(
+        #
+        # Warn rather than inform: unlike the smftools branch above, which defers to the
+        # BM tag and does end up with labels, this is a dead end -- every read stays
+        # "unclassified" for the life of the store, and any downstream filter requiring
+        # demux_type == "double" then silently matches nothing rather than failing. One
+        # experiment (260923) reached a finished store this way, and its per-end labels
+        # had to be patched back in from the sequencing summary by two separate callers.
+        logger.warning(
             "No double-barcoded demux summary available (double_barcoded_path is None); "
-            "skipping demux_type annotation"
+            "demux_type will stay 'unclassified' for every read in this experiment, so "
+            "nothing downstream can tell double- from single-barcoded reads. Set "
+            "demux_backend='smftools' to derive per-end labels from the BM tag, or supply "
+            "a dorado barcoding_summary.txt."
         )
 
     # Materialize now, before any cleanup below can touch concat_tmp_path (see
