@@ -491,6 +491,16 @@ def _complexity_plots(obs, sample_column, layout, cfg):
     output.mkdir(parents=True, exist_ok=True)
     if "passes_qc" in obs:
         obs = obs.loc[obs["passes_qc"].astype(bool)].copy()
+    # Library complexity must be measured on non-chimeric molecules: a chimera is
+    # not an independent template, so counting it inflates the estimate.
+    #
+    # The deaminase exclusion used to arrive for free, because read QC had already
+    # removed those reads. It is explicit now because
+    # `deaminase_chimera_filter_stage="post_dedup"` stops that happening. SNP
+    # chimeras were never excluded here at all, under either setting.
+    for column in ("deaminase_PCR_chimera", "chimeric_variant_sites"):
+        if column in obs:
+            obs = obs.loc[~obs[column].astype(bool)].copy()
     adata = ad.AnnData(obs=obs.set_index("read_id", drop=False))
     results = calculate_complexity_II(
         adata,

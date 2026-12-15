@@ -1273,6 +1273,18 @@ class ExperimentConfig:
     deaminase_segment_batch_reads: int = 250
     deaminase_chimera_min_segment_purity: float = 0.9
     deaminase_chimera_max_single_strand_fraction: float = 0.8
+    # When a deaminase PCR chimera is removed, as opposed to merely flagged on
+    # obs["deaminase_PCR_chimera"].
+    #   "read_qc"    -- ANDed out of passes_read_qc, so removed before dedup.
+    #   "post_dedup" -- flagged only; the consumer decides. Chimeras then survive
+    #                   QC and dedup carrying their flag, which is what lets a
+    #                   chimera frequency be reported at each processing stage.
+    # Default preserves the original ordering, so existing runs reproduce. Under
+    # "post_dedup", complexity no longer excludes chimeras for free (read QC is
+    # not doing it), which `_complexity_plots` handles explicitly, and chimeric
+    # reads reach spatial/HMM materialization, since those stages select
+    # passes_dedup/passes_qc as their filter_mask.
+    deaminase_chimera_filter_stage: str = "read_qc"
     # Raw - emit per reference x barcode chimera-rate QC plot (deaminase modality only)
     bypass_raw_chimera_rate_plot: bool = False
 
@@ -2239,6 +2251,13 @@ class ExperimentConfig:
                 merged.get("references_to_align_for_variant_annotation", [None, None])
             )
         )
+        deaminase_chimera_filter_stage = (
+            str(merged.get("deaminase_chimera_filter_stage", "read_qc")).strip().lower()
+        )
+        if deaminase_chimera_filter_stage not in {"read_qc", "post_dedup"}:
+            raise ValueError(
+                "deaminase_chimera_filter_stage must be one of: read_qc, post_dedup"
+            )
         requested_variant_mode = str(merged.get("variant_analysis_mode", "auto")).strip().lower()
         if requested_variant_mode not in {"auto", "off", "report", "filter"}:
             raise ValueError("variant_analysis_mode must be one of: auto, off, report, filter")
@@ -2994,6 +3013,7 @@ class ExperimentConfig:
             deaminase_chimera_max_single_strand_fraction=float(
                 _parse_numeric(merged.get("deaminase_chimera_max_single_strand_fraction", 0.8), 0.8)
             ),
+            deaminase_chimera_filter_stage=deaminase_chimera_filter_stage,
             bypass_raw_chimera_rate_plot=merged.get("bypass_raw_chimera_rate_plot", False),
             read_mod_filtering_gpc_thresholds=merged.get(
                 "read_mod_filtering_gpc_thresholds", [0.025, 0.975]
