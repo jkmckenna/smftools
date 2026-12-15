@@ -6,6 +6,7 @@ import json
 import math
 import warnings
 from dataclasses import asdict, dataclass, field
+from functools import lru_cache
 from pathlib import Path
 from typing import IO, Any, Dict, List, Literal, Optional, Sequence, Tuple, Union, cast
 
@@ -684,6 +685,19 @@ class LoadExperimentConfig:
             if name in LITERAL_NONE_KEYS and str(raw_val or "").strip().lower() == "none":
                 parsed[name] = "none"  # a setting, not "unset": overrides modality defaults
                 continue
+            # NaN is truthy, so `raw_type or ""` does not blank an empty cell.
+            hint_given = not pd.isna(raw_type) and str(raw_type).strip() != ""
+            if not hint_given and name in _string_valued_fields():
+                # No type hint given, but the field is declared ``str`` or
+                # ``Optional[str]``: let the declaration govern rather than infer
+                # from the value's shape. Inference maps "off"/"on"/"no"/"yes" to a
+                # bool, so ``variant_analysis_mode: off`` -- the field's own default
+                # and the documented way to disable the variant panel -- arrived as
+                # boolean False and then failed the very check that names "off" as
+                # valid. Every string option whose value happens to read as a
+                # boolean or a number was exposed to this. Same spirit as
+                # LITERAL_NONE_KEYS above.
+                raw_type = "str"
             try:
                 parsed_val = self._parse_value_as_type(raw_val, raw_type)
             except Exception as e:
@@ -866,6 +880,23 @@ _DEFAULT_LEIDEN_RESOLUTION_BY_STRATEGY = {"pca": 0.5, "umap": 0.01, "nmf": 0.01,
 # Keys whose value "none" is a choice (it must override a modality default),
 # not an unset value.
 LITERAL_NONE_KEYS = frozenset({"hmm_context_model"})
+
+
+@lru_cache(maxsize=1)
+def _string_valued_fields() -> frozenset:
+    """Names of ``ExperimentConfig`` fields declared as a plain string.
+
+    Used by `LoadExperimentConfig._parse_df` to keep a declared ``str`` field
+    from being inferred into a bool or a number when the config CSV leaves the
+    ``type`` column blank. Resolved on first use, not at import: the dataclass is
+    defined below this point.
+    """
+    return frozenset(
+        name
+        for name, field in ExperimentConfig.__dataclass_fields__.items()
+        if str(field.type) in ("str", "Optional[str]")
+    )
+
 
 HMM_EMISSION_SCOPES = ("auto", "fit_group", "shared", "shared_efficiency")
 HMM_TRANSITION_SCOPES = ("fit_group", "pooled")
