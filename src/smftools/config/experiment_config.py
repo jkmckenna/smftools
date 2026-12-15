@@ -1236,6 +1236,16 @@ class ExperimentConfig:
     deaminase_segment_penalty_scale: float = 3.0
     # Minimum informative positions on either side of a candidate change point.
     deaminase_segment_min_observations: int = 3
+    # Conversion efficiency / error for segmentation: "library" pools them from the
+    # run's pure molecules (`estimate_library_rates`); "read" estimates them per read,
+    # which dilutes on a chimera -- both strands then convert at about half rate --
+    # and hides the switch it should find.
+    deaminase_segment_rates: str = "library"
+    # Reads sampled (spread over every batch) to estimate the library rates.
+    deaminase_rate_calibration_reads: int = 2000
+    # Conversions needed on a second strand before the change-point search runs;
+    # reads with fewer cannot hold a supported switch and get one segment directly.
+    deaminase_segment_min_minority_events: int = 4
     # Reads per parallel segmentation batch. Batched within ragged shards, not
     # per shard: raw stores are heavily skewed (one `251105` shard holds 72% of
     # reads), so shard-level dispatch would cap the speedup near 1.4x.
