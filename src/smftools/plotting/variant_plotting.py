@@ -1227,6 +1227,7 @@ def plot_sequence_integer_encoding_clustermaps(
     n_jobs: int = 1,
     index_col_suffix: str | None = None,
     filename_suffix: str | None = None,
+    cfg=None,
 ):
     """Plot integer-encoded sequence clustermaps per sample/reference.
 
@@ -1490,19 +1491,16 @@ def plot_sequence_integer_encoding_clustermaps(
     # ------------------------------------------------------------------
     n_workers = _resolve_n_jobs(n_jobs) if save_path is not None else 1
 
-    if n_workers <= 1:
-        return [_plot_seq_encoding_one_group(a) for a in _iter_group_args()]
+    from smftools.memory_guard import guarded_plot_map
 
-    from concurrent.futures import ProcessPoolExecutor
-
-    from smftools.parallel_utils import configure_worker_threads
-
-    with ProcessPoolExecutor(
-        max_workers=n_workers,
-        initializer=configure_worker_threads,
-        initargs=(1,),
-    ) as executor:
-        return list(executor.map(_plot_seq_encoding_one_group, _iter_group_args()))
+    return guarded_plot_map(
+        _plot_seq_encoding_one_group,
+        _iter_group_args(),
+        cfg=cfg,
+        n_workers=n_workers,
+        pool_label="sequence encoding clustermap pool",
+        estimator="sequence_encoding_clustermap_peak",
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1537,6 +1535,7 @@ def plot_variant_segment_clustermaps(
     n_jobs: int = 1,
     index_col_suffix: str | None = None,
     filename_suffix: str = "variant_segments",
+    cfg=None,
 ) -> List[Dict[str, Any]]:
     """Plot variant segment heatmaps with variant call and breakpoint overlays.
 
@@ -1703,19 +1702,16 @@ def plot_variant_segment_clustermaps(
     # ------------------------------------------------------------------
     n_workers = _resolve_n_jobs(n_jobs) if save_path is not None else 1
 
-    if n_workers <= 1:
-        return [_plot_variant_segment_one_group(a) for a in _iter_group_args()]
+    from smftools.memory_guard import guarded_plot_map
 
-    from concurrent.futures import ProcessPoolExecutor
-
-    from smftools.parallel_utils import configure_worker_threads
-
-    with ProcessPoolExecutor(
-        max_workers=n_workers,
-        initializer=configure_worker_threads,
-        initargs=(1,),
-    ) as executor:
-        return list(executor.map(_plot_variant_segment_one_group, _iter_group_args()))
+    return guarded_plot_map(
+        _plot_variant_segment_one_group,
+        _iter_group_args(),
+        cfg=cfg,
+        n_workers=n_workers,
+        pool_label="variant segment clustermap pool",
+        estimator="variant_segment_clustermap_peak",
+    )
 
 
 def plot_variant_segment_clustermaps_multi_obs(
@@ -1743,6 +1739,7 @@ def plot_variant_segment_clustermaps_multi_obs(
     xtick_fontsize: int = 9,
     annotation_specs: Sequence[Dict[str, Any]] | None = None,
     n_jobs: int = 1,
+    cfg=None,
     index_col_suffix: str | None = None,
 ) -> List[Dict[str, Any]]:
     """Plot variant segment clustermaps with multiple adjacent categorical strips.
@@ -1889,15 +1886,14 @@ def plot_variant_segment_clustermaps_multi_obs(
     # Phase B: dispatch
     # ------------------------------------------------------------------
     n_workers = _resolve_n_jobs(n_jobs) if save_path is not None else 1
-    if n_workers <= 1:
-        return [_plot_variant_segment_multi_obs_one_group(a) for a in _iter_group_args()]
-    from concurrent.futures import ProcessPoolExecutor
 
-    from smftools.parallel_utils import configure_worker_threads
+    from smftools.memory_guard import guarded_plot_map
 
-    with ProcessPoolExecutor(
-        max_workers=n_workers,
-        initializer=configure_worker_threads,
-        initargs=(1,),
-    ) as executor:
-        return list(executor.map(_plot_variant_segment_multi_obs_one_group, _iter_group_args()))
+    return guarded_plot_map(
+        _plot_variant_segment_multi_obs_one_group,
+        _iter_group_args(),
+        cfg=cfg,
+        n_workers=n_workers,
+        pool_label="variant segment multi-obs clustermap pool",
+        estimator="variant_segment_multi_obs_clustermap_peak",
+    )

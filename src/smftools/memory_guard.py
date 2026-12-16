@@ -676,6 +676,89 @@ def bounded_executor_map(
     return [results[index] for index in sorted(results)]
 
 
+def guarded_plot_map(
+    worker: Callable,
+    items,
+    *,
+    cfg,
+    n_workers: int,
+    pool_label: str,
+    estimator: str,
+    per_item_memory_mb: float | None = None,
+) -> list:
+    """Render one plot per item in a pool that the memory budget knows about.
+
+    Every clustermap pool renders one (reference, sample) group per process,
+    and each worker holds that group's dense layers, so a pool is as wide a
+    memory commitment as the task pools -- but these pools reached
+    ``ProcessPoolExecutor`` directly, outside the accounting that
+    `run_tasks_parallel` applies everywhere else. The spatial and HMM panels
+    were given the guard by hand; the variant, sequence-encoding and read-span
+    panels never were, so their width came straight from ``cfg.threads`` with
+    nothing checking whether that many renders fit.
+
+    This is that hand-written sequence, once:
+
+    1. ``require_memory_headroom`` prices the pool and clamps its width, so an
+       admission failure is a clear refusal rather than an OOM kill.
+    2. ``bounded_executor_map`` re-prices before each submission, so a pool
+       that was affordable when it opened gives ground if the process grows
+       under it -- which is the case that matters here, since plotting runs at
+       the end of a stage when the parent is at its largest.
+    3. ``start_worker_watchdog`` bounds each worker, and is always stopped.
+
+    ``cfg`` of ``None`` keeps the plain unguarded map: not every caller has a
+    config, and a renderer must not start failing for want of one. Prefer
+    passing it.
+    """
+    n_workers = max(1, int(n_workers))
+    if cfg is not None:
+        budget = require_memory_headroom(
+            cfg,
+            n_items=n_workers,
+            estimated_memory_mb=per_item_memory_mb,
+            operation_label=pool_label,
+            estimator=estimator,
+        )
+        n_workers = min(n_workers, budget.max_workers)
+
+    # Serial is not a degenerate pool: it skips process start-up and pickling
+    # altogether, which for a single group is most of the cost.
+    if n_workers <= 1:
+        return [worker(item) for item in items]
+
+    from concurrent.futures import ProcessPoolExecutor
+
+    from smftools.parallel_utils import configure_worker_threads
+
+    with ProcessPoolExecutor(
+        max_workers=n_workers,
+        initializer=configure_worker_threads,
+        initargs=(1,),
+    ) as executor:
+        stop_watchdog = None
+        if cfg is not None:
+            stop_watchdog = start_worker_watchdog(
+                executor, resolve_memory_budget_bytes(cfg) // n_workers
+            )
+        try:
+            if cfg is None:
+                return list(executor.map(worker, items))
+            return bounded_executor_map(
+                executor,
+                worker,
+                items,
+                cfg=cfg,
+                max_workers=n_workers,
+                pool_label=pool_label,
+                per_item_memory_mb=per_item_memory_mb,
+                estimator=estimator,
+            )
+        finally:
+            if stop_watchdog is not None:
+                stop_watchdog()
+
+
 def enable_aggregate_memory_cap(
     safety_fraction: float = DEFAULT_AGGREGATE_SAFETY_FRACTION,
     *,

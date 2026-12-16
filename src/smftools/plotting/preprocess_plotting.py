@@ -220,6 +220,7 @@ def plot_read_span_quality_clustermaps(
     save_path: str | Path | None = None,
     n_jobs: int = 1,
     index_col_suffix: str | None = None,
+    cfg=None,
 ) -> List[Dict[str, Any]]:
     """Plot read-span mask and base quality clustermaps side by side.
 
@@ -425,16 +426,13 @@ def plot_read_span_quality_clustermaps(
     # ------------------------------------------------------------------
     n_workers = _resolve_n_jobs(n_jobs) if save_path is not None else 1
 
-    if n_workers <= 1:
-        return [_plot_one_group(a) for a in _iter_group_args()]
+    from smftools.memory_guard import guarded_plot_map
 
-    from concurrent.futures import ProcessPoolExecutor
-
-    from smftools.parallel_utils import configure_worker_threads
-
-    with ProcessPoolExecutor(
-        max_workers=n_workers,
-        initializer=configure_worker_threads,
-        initargs=(1,),
-    ) as executor:
-        return list(executor.map(_plot_one_group, _iter_group_args()))
+    return guarded_plot_map(
+        _plot_one_group,
+        _iter_group_args(),
+        cfg=cfg,
+        n_workers=n_workers,
+        pool_label="read span quality clustermap pool",
+        estimator="read_span_quality_clustermap_peak",
+    )

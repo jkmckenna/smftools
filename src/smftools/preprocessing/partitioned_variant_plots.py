@@ -266,6 +266,7 @@ def generate_variant_segment_plots(
             index_col_suffix=index_suffix,
             max_reads=max_reads,
             n_jobs=max(1, int(getattr(cfg, "threads", 1) or 1)),
+            cfg=cfg,
         )
         results.extend(rendered)
         # Register into the stage plot catalog like every other category. A plot

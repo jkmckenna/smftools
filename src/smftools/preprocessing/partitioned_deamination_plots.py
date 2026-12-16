@@ -306,6 +306,7 @@ def generate_deamination_segment_plots(
             filename_suffix="deamination_segments",
             max_reads=max_reads,
             n_jobs=max(1, int(getattr(cfg, "threads", 1) or 1)),
+            cfg=cfg,
         )
         results.extend(rendered)
         for record in rendered:

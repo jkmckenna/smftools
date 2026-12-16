@@ -401,6 +401,7 @@ def variant_adata_core(
                 save_path=seq_clustermap_dir,
                 show_position_axis=True,
                 n_jobs=getattr(cfg, "threads", 1) or 1,
+                cfg=cfg,
                 index_col_suffix=reindex_suffix,
             )
 
@@ -432,6 +433,7 @@ def variant_adata_core(
                     exclude_mod_sites=True,
                     mod_site_bases=cfg.mod_target_bases,
                     n_jobs=getattr(cfg, "threads", 1) or 1,
+                    cfg=cfg,
                     index_col_suffix=reindex_suffix,
                 )
 
@@ -463,6 +465,7 @@ def variant_adata_core(
                     marker_size=getattr(cfg, "variant_overlay_marker_size", 4.0),
                     show_position_axis=True,
                     n_jobs=getattr(cfg, "threads", 1) or 1,
+                    cfg=cfg,
                     index_col_suffix=reindex_suffix,
                 )
 
@@ -493,6 +496,7 @@ def variant_adata_core(
                     show_position_axis=True,
                     mismatch_type_obs_col="chimeric_variant_sites_type",
                     n_jobs=getattr(cfg, "threads", 1) or 1,
+                    cfg=cfg,
                     index_col_suffix=reindex_suffix,
                 )
 
@@ -559,6 +563,7 @@ def variant_adata_core(
                     mismatch_type_colors=umi_status_colors,
                     mismatch_type_legend_prefix="RX bipartite",
                     n_jobs=getattr(cfg, "threads", 1) or 1,
+                    cfg=cfg,
                     index_col_suffix=reindex_suffix,
                 )
 
@@ -632,6 +637,7 @@ def variant_adata_core(
                     mismatch_type_colors=umi_pass_colors,
                     mismatch_type_legend_prefix="UMI content",
                     n_jobs=getattr(cfg, "threads", 1) or 1,
+                    cfg=cfg,
                     index_col_suffix=reindex_suffix,
                 )
 
@@ -720,6 +726,7 @@ def variant_adata_core(
                     mismatch_type_colors=umi_dup_colors,
                     mismatch_type_legend_prefix="UMI cluster duplicate",
                     n_jobs=getattr(cfg, "threads", 1) or 1,
+                    cfg=cfg,
                     index_col_suffix=reindex_suffix,
                 )
 
@@ -785,6 +792,7 @@ def variant_adata_core(
                         },
                     ],
                     n_jobs=getattr(cfg, "threads", 1) or 1,
+                    cfg=cfg,
                     index_col_suffix=reindex_suffix,
                 )
 

@@ -902,6 +902,7 @@ def preprocess_adata_core(
                     show_position_axis=True,
                     max_nan_fraction=0.5,
                     n_jobs=cfg.threads or 1,
+                    cfg=cfg,
                 )
 
         if getattr(cfg, "preprocessed_dedup_plot_read_span_quality_clustermaps", True):
@@ -928,6 +929,7 @@ def preprocess_adata_core(
                     show_position_axis=True,
                     max_nan_fraction=0.5,
                     n_jobs=cfg.threads or 1,
+                    cfg=cfg,
                 )
 
     ########################################################################################################################
