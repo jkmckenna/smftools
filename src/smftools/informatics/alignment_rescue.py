@@ -24,7 +24,7 @@ from __future__ import annotations
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, Tuple
+from typing import Dict, Optional, Tuple
 
 from smftools.logging_utils import get_logger
 
@@ -186,6 +186,7 @@ def rescue_secondary_alignments(
     *,
     min_margin_bp: int = 20,
     min_margin_fraction: float = 0.01,
+    min_edit_distance_gain: float = 0.2,
     threads: int | None = None,
 ) -> RescueSummary:
     """Re-flag primary/secondary alignment bits by read-coverage, not aligner score.
@@ -206,6 +207,16 @@ def rescue_secondary_alignments(
         min_margin_fraction: Minimum relative advantage (as a fraction of the
             winning record's own `query_alignment_length`) required in
             addition to `min_margin_bp`. Both must hold.
+        min_edit_distance_gain: Fallback used when coverage does not decide.
+            `query_alignment_length` counts *inserted* query bases as aligned,
+            so a full-length match carrying a large insertion scores the same
+            as a clean one -- a wild-type read placed on a shorter
+            deletion-allele contig ties exactly with its own correct
+            alignment, and no coverage margin can separate them. When the
+            coverage margin is not met, a candidate is still promoted if its
+            NM (edit distance) is lower than the current primary's by at
+            least this fraction of the primary's NM. Set to 0 to disable the
+            fallback and rank on coverage alone.
         threads: Optional thread count for BGZF decompression/compression in
             both passes and for BAM re-indexing.
 
@@ -264,6 +275,7 @@ def rescue_secondary_alignments(
                 continue
 
             query_alignment_length = int(read.query_alignment_length or 0)
+            edit_distance = int(read.get_tag("NM")) if read.has_tag("NM") else None
             key = (read.query_name, chromosome)
             current = best_per_read_chromosome.get(key)
             if current is None or query_alignment_length > current[0]:
@@ -271,6 +283,7 @@ def rescue_secondary_alignments(
                     query_alignment_length,
                     reference_name,
                     read.reference_start,
+                    edit_distance,
                 )
 
             if not read.is_secondary:
@@ -283,20 +296,22 @@ def rescue_secondary_alignments(
                 )
 
     # Group best-per-chromosome candidates by read, decide reassignments.
-    by_read: Dict[str, list[Tuple[str, int, str, int]]] = {}
+    by_read: Dict[str, list[Tuple[str, int, str, int, Optional[int]]]] = {}
     for (query_name, chromosome), (
         query_alignment_length,
         reference_name,
         reference_start,
+        edit_distance,
     ) in best_per_read_chromosome.items():
         by_read.setdefault(query_name, []).append(
-            (chromosome, query_alignment_length, reference_name, reference_start)
+            (chromosome, query_alignment_length, reference_name, reference_start, edit_distance)
         )
 
     # query_name -> (winning_reference_name, winning_reference_start, winning_chromosome,
     #                old_primary_mapq, winning_query_alignment_length)
     promotions: Dict[str, Tuple[str, int, str, int]] = {}
     reassignment_counts: Counter[Tuple[str, str]] = Counter()
+    n_rescued_by_edit_distance = 0
 
     for query_name, candidates in by_read.items():
         if len(candidates) < 2:
@@ -309,9 +324,12 @@ def rescue_secondary_alignments(
         by_chromosome = {c[0]: c for c in candidates}
         primary_entry = by_chromosome.get(primary_chromosome)
         primary_query_alignment_length = primary_entry[1] if primary_entry is not None else 0
+        primary_edit_distance = primary_entry[4] if primary_entry is not None else None
 
-        best_chromosome, best_query_alignment_length, best_rname, best_rstart = max(
-            candidates, key=lambda c: c[1]
+        # Rank on coverage, breaking exact ties on the lower edit distance. The
+        # tiebreak matters because the insertion case below ties at every bp.
+        best_chromosome, best_query_alignment_length, best_rname, best_rstart, best_nm = max(
+            candidates, key=lambda c: (c[1], -(c[4] if c[4] is not None else 1 << 30))
         )
         if best_chromosome == primary_chromosome:
             continue
@@ -323,7 +341,24 @@ def rescue_secondary_alignments(
             and (advantage / best_query_alignment_length) >= min_margin_fraction
         )
         if not (margin_bp_ok and margin_fraction_ok):
-            continue
+            # Coverage did not decide. It cannot, when the read matches both
+            # contigs over its whole length and differs only in how much it had
+            # to insert: `query_alignment_length` counts inserted query bases as
+            # aligned, so a wild-type molecule placed on a deletion-allele contig
+            # reports the same coverage as its own correct alignment while
+            # carrying an insertion the size of the deletion. Edit distance is
+            # what separates them, so fall back to it.
+            if (
+                min_edit_distance_gain <= 0
+                or best_nm is None
+                or primary_edit_distance is None
+                or primary_edit_distance <= 0
+            ):
+                continue
+            gain = (primary_edit_distance - best_nm) / primary_edit_distance
+            if gain < min_edit_distance_gain:
+                continue
+            n_rescued_by_edit_distance += 1
 
         promotions[query_name] = (
             best_rname,
@@ -335,9 +370,11 @@ def rescue_secondary_alignments(
         reassignment_counts[(primary_chromosome, best_chromosome)] += 1
 
     logger.info(
-        "rescue_secondary_alignments: examined %d reads, rescuing %d (reassignment breakdown: %s).",
+        "rescue_secondary_alignments: examined %d reads, rescuing %d "
+        "(%d on edit distance where coverage tied) (reassignment breakdown: %s)",
         n_reads_examined,
         len(promotions),
+        n_rescued_by_edit_distance,
         dict(reassignment_counts),
     )
 
