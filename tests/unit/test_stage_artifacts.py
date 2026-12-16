@@ -156,7 +156,10 @@ def test_plot_selection_is_stored_once_and_shared(tmp_path):
         assert read_plot_source_manifest(manifest)["selected_molecule_uids"] == uids
 
     # A manifest is now far smaller than the selection it points at.
-    assert manifests[0].stat().st_size < (layout.root / "selections" / f"{'a' * 64}.json").stat().st_size
+    assert (
+        manifests[0].stat().st_size
+        < (layout.root / "selections" / f"{'a' * 64}.json").stat().st_size
+    )
 
 
 def test_read_plot_source_manifest_accepts_schema_1(tmp_path):
@@ -179,6 +182,8 @@ def test_read_plot_source_manifest_rejects_a_missing_selection(tmp_path):
 
     path = tmp_path / "hmm" / "plots" / "source_manifests" / "plot-x.json"
     path.parent.mkdir(parents=True)
-    path.write_text(json.dumps({"schema_version": 2, "selection_path": "plots/selections/gone.json"}))
+    path.write_text(
+        json.dumps({"schema_version": 2, "selection_path": "plots/selections/gone.json"})
+    )
     with pytest.raises(RuntimeError, match="selection file is missing"):
         read_plot_source_manifest(path)
