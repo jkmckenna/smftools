@@ -121,3 +121,94 @@ def test_combined_hmm_length_clustermap_starts_watchdog_when_cfg_given(monkeypat
         cfg=_cfg(),
     )
     assert calls, "start_worker_watchdog was never called with cfg set"
+
+
+# ---------------------------------------------------------------------------
+# The variant, sequence-encoding and read-span pools. These were the four that
+# never got the guard by hand: they called ProcessPoolExecutor directly, so
+# their width came from cfg.threads with nothing pricing it. All seven plot
+# pools now share one implementation, `memory_guard.guarded_plot_map`.
+# ---------------------------------------------------------------------------
+
+
+def _variant_adata(n_positions=8, prefix="A__B"):
+    adata = _spatial_adata(n_positions)
+    rng = np.random.default_rng(2)
+    adata.layers[f"{prefix}_variant_segments"] = rng.integers(
+        0, 4, size=(2, n_positions), dtype=np.int8
+    )
+    adata.layers[f"{prefix}_variant_call"] = rng.integers(
+        0, 3, size=(2, n_positions), dtype=np.int8
+    )
+    adata.layers["read_span_mask"] = np.ones((2, n_positions), dtype=np.int8)
+    adata.layers["base_quality_scores"] = rng.random((2, n_positions))
+    return adata
+
+
+def test_variant_segment_clustermaps_start_the_watchdog_when_cfg_is_given(monkeypatch, tmp_path):
+    from smftools.plotting import plot_variant_segment_clustermaps
+
+    calls = _patch_watchdog(monkeypatch)
+    plot_variant_segment_clustermaps(
+        _variant_adata(),
+        seq1_column="A",
+        seq2_column="B",
+        sample_col="Sample_Names",
+        reference_col="Reference_strand",
+        save_path=tmp_path,
+        n_jobs=2,
+        cfg=_cfg(),
+    )
+    assert calls, "start_worker_watchdog was never called with cfg set"
+    assert all(budget > 0 for budget in calls)
+
+
+def test_variant_segment_clustermaps_stay_unguarded_without_cfg(monkeypatch, tmp_path):
+    from smftools.plotting import plot_variant_segment_clustermaps
+
+    calls = _patch_watchdog(monkeypatch)
+    plot_variant_segment_clustermaps(
+        _variant_adata(),
+        seq1_column="A",
+        seq2_column="B",
+        sample_col="Sample_Names",
+        reference_col="Reference_strand",
+        save_path=tmp_path,
+        n_jobs=2,
+    )
+    assert not calls, "a renderer must not require a cfg to run"
+
+
+def test_sequence_encoding_clustermaps_start_the_watchdog_when_cfg_is_given(monkeypatch, tmp_path):
+    from smftools.plotting import plot_sequence_integer_encoding_clustermaps
+
+    adata = _variant_adata()
+    adata.layers["sequence_integer_encoding"] = np.random.default_rng(3).integers(
+        0, 5, size=adata.shape, dtype=np.int8
+    )
+    calls = _patch_watchdog(monkeypatch)
+    plot_sequence_integer_encoding_clustermaps(
+        adata,
+        layer="sequence_integer_encoding",
+        sample_col="Sample_Names",
+        reference_col="Reference_strand",
+        save_path=tmp_path,
+        n_jobs=2,
+        cfg=_cfg(),
+    )
+    assert calls, "start_worker_watchdog was never called with cfg set"
+
+
+def test_read_span_quality_clustermaps_start_the_watchdog_when_cfg_is_given(monkeypatch, tmp_path):
+    from smftools.plotting import plot_read_span_quality_clustermaps
+
+    calls = _patch_watchdog(monkeypatch)
+    plot_read_span_quality_clustermaps(
+        _variant_adata(),
+        sample_col="Sample_Names",
+        reference_col="Reference_strand",
+        save_path=tmp_path,
+        n_jobs=2,
+        cfg=_cfg(),
+    )
+    assert calls, "start_worker_watchdog was never called with cfg set"

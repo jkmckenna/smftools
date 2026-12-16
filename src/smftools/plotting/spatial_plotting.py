@@ -1277,56 +1277,17 @@ def combined_raw_clustermap(
     # Dispatch — parallel only when saving to disk
     # ------------------------------------------------------------------
     n_workers = _resolve_n_jobs(n_jobs) if save_path is not None else 1
-    if cfg is not None:
-        from smftools.memory_guard import bounded_executor_map, require_memory_headroom
 
-        plot_budget = require_memory_headroom(
-            cfg,
-            n_items=n_workers,
-            operation_label="spatial clustermap pool",
-            estimator="spatial_clustermap_peak",
-        )
-        n_workers = min(n_workers, plot_budget.max_workers)
+    from smftools.memory_guard import guarded_plot_map
 
-    if n_workers <= 1:
-        raw_results = [_combined_raw_clustermap_one_group(a) for a in _iter_group_args()]
-    else:
-        from concurrent.futures import ProcessPoolExecutor
-
-        from smftools.parallel_utils import configure_worker_threads
-
-        with ProcessPoolExecutor(
-            max_workers=n_workers,
-            initializer=configure_worker_threads,
-            initargs=(1,),
-        ) as executor:
-            stop_watchdog = None
-            if cfg is not None:
-                from smftools.memory_guard import (
-                    resolve_memory_budget_bytes,
-                    start_worker_watchdog,
-                )
-
-                per_worker_budget_bytes = resolve_memory_budget_bytes(cfg) // n_workers
-                stop_watchdog = start_worker_watchdog(executor, per_worker_budget_bytes)
-            try:
-                if cfg is None:
-                    raw_results = list(
-                        executor.map(_combined_raw_clustermap_one_group, _iter_group_args())
-                    )
-                else:
-                    raw_results = bounded_executor_map(
-                        executor,
-                        _combined_raw_clustermap_one_group,
-                        _iter_group_args(),
-                        cfg=cfg,
-                        max_workers=n_workers,
-                        pool_label="spatial clustermap pool",
-                        estimator="spatial_clustermap_peak",
-                    )
-            finally:
-                if stop_watchdog is not None:
-                    stop_watchdog()
+    raw_results = guarded_plot_map(
+        _combined_raw_clustermap_one_group,
+        _iter_group_args(),
+        cfg=cfg,
+        n_workers=n_workers,
+        pool_label="spatial clustermap pool",
+        estimator="spatial_clustermap_peak",
+    )
 
     results = [r for r in raw_results if r is not None]
 

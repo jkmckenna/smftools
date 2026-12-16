@@ -214,6 +214,7 @@ def generate_mismatch_clustermaps(
             # so the name has to carry it (same fix as `EGL-21`).
             filename_suffix="mismatch_no_mod_sites",
             n_jobs=max(1, int(getattr(cfg, "threads", 1) or 1)),
+            cfg=cfg,
         )
         results.extend(rendered)
 
