@@ -23,7 +23,7 @@ def _write_bam(bam_path, contigs, records):
         contigs: list of (name, length) tuples, in header SQ order.
         records: list of dicts with keys: name, contig (index into `contigs`),
             start, cigar (list of (op, length) tuples), secondary, supplementary,
-            mapping_quality (default 10).
+            mapping_quality (default 10), nm (optional NM edit-distance tag).
     """
     header = {
         "HD": {"VN": "1.6", "SO": "coordinate"},
@@ -54,6 +54,8 @@ def _write_bam(bam_path, contigs, records):
             a.reference_start = info["start"]
             a.mapping_quality = info.get("mapping_quality", 10)
             a.cigartuples = info["cigar"]
+            if info.get("nm") is not None:
+                a.set_tag("NM", int(info["nm"]), value_type="i")
             outf.write(a)
     _pysam.index(str(bam_path))
 
@@ -82,8 +84,8 @@ def _assert_not_rewritten(summary, out_path):
     assert not out_path.exists()
 
 
-# pysam CIGAR op codes: M(atch)=0, S(oft clip)=4
-CIGAR_M, CIGAR_S = 0, 4
+# pysam CIGAR op codes: M(atch)=0, I(nsertion)=1, S(oft clip)=4
+CIGAR_M, CIGAR_I, CIGAR_S = 0, 1, 4
 
 
 @requires_pysam
@@ -627,3 +629,141 @@ def test_restore_leaves_paired_mates_as_two_primaries(tmp_path):
     summary = restore_primary_sequences(bam_path, tmp_path / "out.bam")
 
     assert (summary.n_extra_primaries_demoted, summary.output_written) == (0, False)
+
+
+@requires_pysam
+def test_rescue_promotes_on_edit_distance_when_coverage_ties(tmp_path):
+    """A wild-type read placed on a deletion contig ties on coverage, not on NM.
+
+    ``query_alignment_length`` counts inserted query bases as aligned, so a
+    full-length match carrying a 522bp insertion reports exactly the same
+    coverage as the clean full-length match it should have been given. No
+    coverage margin can separate the two; edit distance can. Measured on a
+    real F1 wild-type run, where this shape accounted for 3,976 reads placed
+    on a deletion-allele contig whose animals carry no deletion.
+    """
+    bam_path = tmp_path / "in.bam"
+    out_path = tmp_path / "out.bam"
+    _write_bam(
+        bam_path,
+        contigs=[("6B6_top", 5000), ("6B6_enh_del_top", 4478)],
+        records=[
+            # Primary on the deletion contig: the whole read aligns, but only by
+            # inserting back the 522bp the contig lacks. NM pays for all of it.
+            {
+                "name": "wt_read",
+                "contig": 1,
+                "start": 100,
+                "cigar": [(CIGAR_M, 2000), (CIGAR_I, 522), (CIGAR_M, 1800)],
+                "secondary": False,
+                "mapping_quality": 3,
+                "nm": 530,
+            },
+            # Secondary on the wild-type contig: clean, and the same query length.
+            {
+                "name": "wt_read",
+                "contig": 0,
+                "start": 100,
+                "cigar": [(CIGAR_M, 4322)],
+                "secondary": True,
+                "mapping_quality": 0,
+                "nm": 8,
+            },
+        ],
+    )
+    record_chromosome = {"6B6_top": "6B6", "6B6_enh_del_top": "6B6_enh_del"}
+
+    summary = rescue_secondary_alignments(bam_path, out_path, record_chromosome)
+
+    # The premise: coverage is identical, so the margin check cannot fire.
+    lengths = {r["reference_name"]: r["query_alignment_length"] for r in _read_records(bam_path)}
+    assert lengths["6B6_top"] == lengths["6B6_enh_del_top"] == 4322
+
+    assert summary.n_reads_rescued == 1
+    assert summary.reassignment_counts == {("6B6_enh_del", "6B6"): 1}
+
+    records = {r["reference_name"]: r for r in _read_records(out_path)}
+    assert not records["6B6_top"]["is_secondary"]
+    assert records["6B6_enh_del_top"]["is_secondary"]
+    assert records["6B6_top"]["mapping_quality"] == 3  # inherited from the old primary
+
+
+@requires_pysam
+def test_rescue_edit_distance_fallback_can_be_disabled(tmp_path):
+    """``min_edit_distance_gain=0`` restores coverage-only ranking."""
+    bam_path = tmp_path / "in.bam"
+    out_path = tmp_path / "out.bam"
+    _write_bam(
+        bam_path,
+        contigs=[("6B6_top", 5000), ("6B6_enh_del_top", 4478)],
+        records=[
+            {
+                "name": "wt_read",
+                "contig": 1,
+                "start": 100,
+                "cigar": [(CIGAR_M, 2000), (CIGAR_I, 522), (CIGAR_M, 1800)],
+                "secondary": False,
+                "mapping_quality": 3,
+                "nm": 530,
+            },
+            {
+                "name": "wt_read",
+                "contig": 0,
+                "start": 100,
+                "cigar": [(CIGAR_M, 4322)],
+                "secondary": True,
+                "mapping_quality": 0,
+                "nm": 8,
+            },
+        ],
+    )
+    record_chromosome = {"6B6_top": "6B6", "6B6_enh_del_top": "6B6_enh_del"}
+
+    summary = rescue_secondary_alignments(
+        bam_path, out_path, record_chromosome, min_edit_distance_gain=0
+    )
+
+    assert summary.n_reads_rescued == 0
+    _assert_not_rewritten(summary, out_path)
+
+
+@requires_pysam
+def test_rescue_keeps_a_genuine_deletion_read_on_the_deletion_contig(tmp_path):
+    """The fallback must not reverse correct calls: NM is symmetric.
+
+    A molecule that really carries the deletion matches the deletion contig
+    cleanly and needs a 522bp reference deletion to fit the wild-type contig,
+    so NM favours the contig it is already on and nothing is promoted.
+    """
+    bam_path = tmp_path / "in.bam"
+    out_path = tmp_path / "out.bam"
+    _write_bam(
+        bam_path,
+        contigs=[("6B6_top", 5000), ("6B6_enh_del_top", 4478)],
+        records=[
+            {
+                "name": "del_read",
+                "contig": 1,
+                "start": 100,
+                "cigar": [(CIGAR_M, 3800)],
+                "secondary": False,
+                "mapping_quality": 6,
+                "nm": 7,
+            },
+            {
+                "name": "del_read",
+                "contig": 0,
+                "start": 100,
+                "cigar": [(CIGAR_M, 3800)],
+                "secondary": True,
+                "mapping_quality": 0,
+                "nm": 529,
+            },
+        ],
+    )
+    record_chromosome = {"6B6_top": "6B6", "6B6_enh_del_top": "6B6_enh_del"}
+
+    summary = rescue_secondary_alignments(bam_path, out_path, record_chromosome)
+
+    assert summary.n_reads_rescued == 0
+    _assert_not_rewritten(summary, out_path)

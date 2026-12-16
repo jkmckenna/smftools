@@ -110,3 +110,80 @@ def test_plot_catalog_links_deterministic_source_manifest(tmp_path):
     assert payload["region"]["task_ids"] == ["left", "right"]
     assert payload["selection_seed"] == 7
     assert catalog.iloc[0]["source_manifest"] == manifest.relative_to(tmp_path / "hmm").as_posix()
+
+
+def test_plot_selection_is_stored_once_and_shared(tmp_path):
+    """Plots sharing a selection share one selection file, not one copy each.
+
+    Measured motivation: one 260820 HMM generation held 830 manifests over 9
+    distinct selections, and the inlined uid list was 99.5% of every file --
+    616 MB where storing each selection once costs 3.5 MB.
+    """
+    import json
+
+    from smftools.cli.stage_artifacts import read_plot_source_manifest
+
+    layout = prepare_analysis_plot_layout(tmp_path / "hmm", stage="hmm")
+    uids = [f"mol-{i:05d}" for i in range(500)]
+    manifests = []
+    for index in range(3):
+        plot = layout.categories["clustermaps"] / f"region-{index}.png"
+        plot.touch()
+        manifests.append(
+            write_plot_source_manifest(
+                layout,
+                plot,
+                stage="hmm",
+                plot_type="feature",
+                region={"reference": "ref_top", "core_start": 0, "core_end": 100},
+                selection_seed=7,
+                selection_sha256="a" * 64,
+                selected_molecule_uids=uids,
+            )
+        )
+
+    # Three manifests, one selection file between them.
+    assert len(list((layout.root / "selections").glob("*.json"))) == 1
+    assert len({m.name for m in manifests}) == 3
+
+    for manifest in manifests:
+        payload = json.loads(manifest.read_text())
+        # The expensive field is not in the per-plot file any more...
+        assert "selected_molecule_uids" not in payload
+        assert payload["molecule_count"] == 500
+        assert payload["selection_sha256"] == "a" * 64
+        # ...but the reader still produces it.
+        assert read_plot_source_manifest(manifest)["selected_molecule_uids"] == uids
+
+    # A manifest is now far smaller than the selection it points at.
+    assert (
+        manifests[0].stat().st_size
+        < (layout.root / "selections" / f"{'a' * 64}.json").stat().st_size
+    )
+
+
+def test_read_plot_source_manifest_accepts_schema_1(tmp_path):
+    """Old generations inlined the uids; they must stay readable unchanged."""
+    import json
+
+    from smftools.cli.stage_artifacts import read_plot_source_manifest
+
+    path = tmp_path / "hmm" / "plots" / "source_manifests" / "plot-legacy.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({"schema_version": 1, "selected_molecule_uids": ["a", "b"]}))
+    assert read_plot_source_manifest(path)["selected_molecule_uids"] == ["a", "b"]
+
+
+def test_read_plot_source_manifest_rejects_a_missing_selection(tmp_path):
+    """A manifest claiming provenance it cannot produce is an error, not an empty list."""
+    import json
+
+    from smftools.cli.stage_artifacts import read_plot_source_manifest
+
+    path = tmp_path / "hmm" / "plots" / "source_manifests" / "plot-x.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(
+        json.dumps({"schema_version": 2, "selection_path": "plots/selections/gone.json"})
+    )
+    with pytest.raises(RuntimeError, match="selection file is missing"):
+        read_plot_source_manifest(path)
