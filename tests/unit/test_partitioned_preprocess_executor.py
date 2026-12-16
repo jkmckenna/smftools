@@ -850,6 +850,9 @@ def test_partitioned_executor_writes_derived_layers_context_and_reduced_coverage
         "task_diagnostics",
         "context_qc",
         "source_manifests",
+        # Molecule selections, stored once per selection and referenced by the
+        # per-plot manifests in `source_manifests` rather than inlined in each.
+        "selections",
     }
     plot_catalog = pd.read_parquet(outputs["plot_catalog"])
     assert {

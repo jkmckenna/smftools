@@ -115,3 +115,54 @@ def test_csv_export_switch_does_not_fingerprint_any_stage():
     for stage in ("raw", "preprocess", "spatial", "hmm", "latent"):
         assert "write_csv_exports" not in resolved_stage_config(off, stage)
         assert stage_config_hash(off, stage) == stage_config_hash(on, stage), stage
+
+
+def test_safe_write_zarr_pins_sharding_and_round_trips(tmp_path):
+    """Sharding is pinned explicitly, and the store still round-trips.
+
+    anndata's ``auto_shard_zarr_v3`` default is ``None``, which warns on every
+    write and is documented to become sharding in the next minor release. We pin
+    it so an upgrade cannot change these stores' on-disk layout silently.
+    """
+    import warnings
+
+    import anndata as ad
+    import numpy as np
+
+    from smftools.readwrite import safe_read_zarr, safe_write_zarr
+
+    adata = ad.AnnData(
+        X=np.random.rand(20, 50).astype("float32"),
+        layers={"nan_half": np.random.rand(20, 50).astype("float32")},
+    )
+    adata.var["GpC_site"] = np.array([i % 3 == 0 for i in range(50)])
+    adata.obs["barcode"] = ["bc01"] * 20
+
+    path = tmp_path / "pinned.zarr"
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        safe_write_zarr(adata, path, verbose=False)
+    assert not [w for w in caught if "autosharding" in str(w.message)]
+
+    reloaded, _ = safe_read_zarr(path)
+    assert reloaded.shape == adata.shape
+    assert np.allclose(reloaded.X, adata.X)
+    assert np.allclose(reloaded.layers["nan_half"], adata.layers["nan_half"])
+    assert list(reloaded.var["GpC_site"]) == list(adata.var["GpC_site"])
+
+    # The setting is restored, not left mutated for whatever writes next.
+    assert ad.settings.auto_shard_zarr_v3 is None
+
+
+def test_safe_write_zarr_honours_shard_true(tmp_path):
+    """shard=True is a working lever for when arrays become multi-chunk."""
+    import anndata as ad
+    import numpy as np
+
+    from smftools.readwrite import safe_read_zarr, safe_write_zarr
+
+    adata = ad.AnnData(X=np.random.rand(20, 50).astype("float32"))
+    path = tmp_path / "sharded.zarr"
+    safe_write_zarr(adata, path, verbose=False, shard=True)
+    reloaded, _ = safe_read_zarr(path)
+    assert np.allclose(reloaded.X, adata.X)

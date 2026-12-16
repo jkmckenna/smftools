@@ -1383,6 +1383,7 @@ def safe_write_zarr(
     verbose=True,
     zarr_format=3,
     chunks=None,
+    shard=False,
 ):
     """Sanitize (shared with :func:`safe_write_h5ad`) then write to a zarr store.
 
@@ -1395,7 +1396,22 @@ def safe_write_zarr(
     Intended for partition/spine-scale objects (per-(reference, sample) partitions
     or the thin molecule-index spine), not the full monolithic AnnData.
 
-    Returns the sanitization report dict.
+    ``shard`` pins anndata's ``auto_shard_zarr_v3`` for the duration of the write.
+    It defaults to False, which is what these stores already do, because sharding
+    packs *multiple chunks of one array* into a single file and every array we
+    write is already a single chunk (``chunk_shape == shape``) -- there is nothing
+    to pack, so enabling it changes the on-disk layout without reducing the file
+    count. The reason to set it explicitly at all is that anndata's default is
+    ``None``, which both warns and is documented to become sharding in the next
+    minor release; pinning keeps the format from changing under us on upgrade.
+    Pass ``shard=True`` if arrays ever become multi-chunk, where it would help.
+
+    Args:
+        shard: Whether to let anndata auto-shard zarr v3 arrays. See above for
+            why the default is False rather than True.
+
+    Returns:
+        The sanitization report dict.
     """
     import anndata as _ad
 
@@ -1420,9 +1436,14 @@ def safe_write_zarr(
     # Older anndata may lack the format setting; guard so we never hard-fail on it.
     has_format_setting = hasattr(_ad.settings, "zarr_write_format")
     prev_format = _ad.settings.zarr_write_format if has_format_setting else None
+    # Guarded the same way as zarr_write_format: older anndata lacks the setting.
+    has_shard_setting = hasattr(_ad.settings, "auto_shard_zarr_v3")
+    prev_shard = _ad.settings.auto_shard_zarr_v3 if has_shard_setting else None
     try:
         if has_format_setting:
             _ad.settings.zarr_write_format = zarr_format
+        if has_shard_setting:
+            _ad.settings.auto_shard_zarr_v3 = bool(shard)
         if array_changes:
             # A layer/obsm/varm/X genuinely needed conversion: write the sanitized copy.
             obj = _ad.AnnData(
@@ -1449,6 +1470,8 @@ def safe_write_zarr(
     finally:
         if has_format_setting:
             _ad.settings.zarr_write_format = prev_format
+        if has_shard_setting:
+            _ad.settings.auto_shard_zarr_v3 = prev_shard
 
     return report
 

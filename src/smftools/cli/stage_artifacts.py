@@ -212,6 +212,44 @@ def register_plot_artifact(
     return layout.catalog
 
 
+def read_plot_source_manifest(path: str | Path) -> dict:
+    """Read a plot source manifest, resolving its selection to inline uids.
+
+    Schema 2 stores ``selected_molecule_uids`` once per selection under
+    ``selections/<sha>.json`` and references it, so a caller that wants the uids
+    does not have to know which schema wrote the file. Schema 1 manifests, which
+    inline the list, are returned unchanged -- old generations stay readable.
+
+    Args:
+        path: Path to a ``source_manifests/plot-<digest>.json``.
+
+    Returns:
+        The manifest with ``selected_molecule_uids`` populated.
+
+    Raises:
+        RuntimeError: if a schema 2 manifest names a selection file that is
+            absent, which means the provenance it claims cannot be produced.
+    """
+    import json
+
+    path = Path(path)
+    manifest = json.loads(path.read_text())
+    if "selected_molecule_uids" in manifest:
+        return manifest
+    relative = manifest.get("selection_path")
+    if not relative:
+        manifest["selected_molecule_uids"] = []
+        return manifest
+    # `selection_path` is relative to the stage directory, the parent of `plots/`.
+    selection = (path.parent.parent.parent / relative).resolve()
+    if not selection.is_file():
+        raise RuntimeError(f"plot selection file is missing: {relative} (for {path.name})")
+    manifest["selected_molecule_uids"] = json.loads(selection.read_text()).get(
+        "selected_molecule_uids", []
+    )
+    return manifest
+
+
 def write_plot_source_manifest(
     layout: StagePlotPaths,
     plot_path: str | Path,
@@ -232,10 +270,36 @@ def write_plot_source_manifest(
         raise ValueError("plot artifacts must be stored inside the stage directory") from exc
     digest = hashlib.sha256(relative_plot.as_posix().encode("utf-8")).hexdigest()[:24]
     path = layout.root / "source_manifests" / f"plot-{digest}.json"
+
+    # The molecule list is written once per *selection*, not once per plot. Plots of
+    # the same region share a selection -- measured at 830 manifests over 9 distinct
+    # selections in one 260820 HMM generation, where inlining the uids cost 616 MB
+    # against 3.5 MB stored once (the uid list was 99.5% of every manifest). The
+    # manifest keeps `selection_sha256`, which already identified the selection, plus
+    # a path to it, so provenance becomes addressable rather than copied.
+    uids = [str(uid) for uid in selected_molecule_uids]
+    selection_relative = None
+    if uids:
+        key = selection_sha256 or hashlib.sha256("\n".join(uids).encode("utf-8")).hexdigest()
+        selection_path = layout.root / "selections" / f"{key}.json"
+        if not selection_path.exists():
+            atomic_write_json(
+                selection_path,
+                {
+                    "schema_version": 1,
+                    "selection_sha256": selection_sha256,
+                    "molecule_count": len(uids),
+                    "selected_molecule_uids": uids,
+                },
+            )
+        selection_relative = (
+            selection_path.resolve().relative_to(layout.root.parent.resolve()).as_posix()
+        )
+
     atomic_write_json(
         path,
         {
-            "schema_version": 1,
+            "schema_version": 2,
             "stage": str(stage),
             "plot_type": str(plot_type),
             "plot_path": relative_plot.as_posix(),
@@ -243,7 +307,8 @@ def write_plot_source_manifest(
             "layers": sorted(map(str, layers)),
             "selection_seed": selection_seed,
             "selection_sha256": selection_sha256,
-            "selected_molecule_uids": list(map(str, selected_molecule_uids)),
+            "molecule_count": len(uids),
+            "selection_path": selection_relative,
         },
     )
     return path
