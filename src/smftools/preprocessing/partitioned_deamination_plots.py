@@ -38,15 +38,70 @@ TRANSITION_STATE = 3
 _STRAND_STATE = {"top": TOP_STATE, "bottom": BOTTOM_STATE}
 
 
-def _read_shards(deamination_dir: Path, filename: str) -> pd.DataFrame:
+#: Columns this module actually reads from each artifact. Everything else in
+#: those files (``experiment_uid``, ``molecule_uid``, ``reference``, the
+#: per-segment observation counts) is identifying or diagnostic metadata that
+#: the panels never consult, and each omitted string column costs a Python
+#: object per row.
+_SEGMENT_COLUMNS = ["read_id", "start", "end", "strand"]
+_EVENT_COLUMNS = ["read_id", "position", "strand", "converted"]
+
+
+def _read_shards(
+    deamination_dir: Path,
+    filename: str,
+    *,
+    columns: list[str] | None = None,
+    filters: list | None = None,
+) -> pd.DataFrame:
+    """Concatenate one kind of task-store shard, reading only what is asked for.
+
+    ``columns`` and ``filters`` are pushed down into Parquet rather than applied
+    to a materialized frame. That distinction is the whole point for
+    ``events.parquet``: it carries one row per molecule per informative
+    position, so a production run reached 2,452,110,377 rows in 2.88 GiB of
+    compressed Parquet, which expands to roughly 372 bytes and therefore **851
+    GiB** in pandas -- four string columns at one Python object per row. Reading
+    it whole killed two experiments' preprocess stage outright (SIGKILL, after
+    the panels it feeds had already been capped to 10,000 reads apiece).
+
+    The producer side was always careful here -- ``_StreamingParquetSink`` in
+    `partitioned_deamination` writes this file without ever holding it -- and
+    the asymmetry between that and an eager consumer is what went wrong.
+    """
     pattern = str(deamination_dir / "task_store" / "**" / filename)
     shards = sorted(glob.glob(pattern, recursive=True))
     if not shards:
         return pd.DataFrame()
-    frame = pd.concat([pd.read_parquet(shard) for shard in shards], ignore_index=True)
-    if "read_id" in frame.columns:
+    import pyarrow.parquet as pq
+
+    frames = [
+        pq.read_table(shard, columns=columns, filters=filters).to_pandas() for shard in shards
+    ]
+    frame = pd.concat(frames, ignore_index=True)
+    # Only coerce when it is not already a Python-string column: the cast is a
+    # full copy, and on a filtered event frame that is gigabytes for no change.
+    if "read_id" in frame.columns and frame["read_id"].dtype != object:
         frame["read_id"] = frame["read_id"].astype(str)
     return frame
+
+
+def _read_events_for(deamination_dir: Path, read_ids: set[str]) -> pd.DataFrame:
+    """Read the deamination events belonging to ``read_ids``, and only those.
+
+    Two predicates go down into Parquet. The read filter bounds the result to
+    the molecules actually being drawn; ``converted`` keeps only the rows that
+    become overlay marks, which is what `build_deamination_layers` selects
+    anyway -- applying it here means the discarded majority is never built.
+    """
+    if not read_ids:
+        return pd.DataFrame()
+    return _read_shards(
+        deamination_dir,
+        "events.parquet",
+        columns=_EVENT_COLUMNS,
+        filters=[("read_id", "in", sorted(read_ids)), ("converted", "==", True)],
+    )
 
 
 def build_deamination_layers(
@@ -129,11 +184,10 @@ def generate_deamination_segment_plots(
     from .reindex_references_adata import reindex_references_adata
 
     deamination_dir = Path(deamination_dir)
-    segments = _read_shards(deamination_dir, "segments.parquet")
+    segments = _read_shards(deamination_dir, "segments.parquet", columns=_SEGMENT_COLUMNS)
     if segments.empty:
         logger.info("No deamination segments recorded; skipping segment clustermaps.")
         return []
-    events = _read_shards(deamination_dir, "events.parquet")
 
     obs = pd.read_parquet(obs_path)
     obs["read_id"] = obs["read_id"].astype(str)
@@ -162,8 +216,11 @@ def generate_deamination_segment_plots(
     )
     seed = int(getattr(cfg, "plot_subsample_seed", 0))
 
-    results: list[dict] = []
-    save_root = Path(plot_layout.categories[category])
+    # Choose every panel's rows before touching the events, so the read filter
+    # pushed into Parquet covers exactly the molecules that will be drawn. One
+    # pass over the file serves all references; per-reference reads would scan
+    # 6,000-odd row groups once each for no benefit.
+    selections: list[tuple[object, pd.DataFrame]] = []
     for reference, reference_obs in obs.groupby(REFERENCE_STRAND, observed=True, sort=True):
         # Seeded random rather than first-N: reproducible without being a
         # biased slice of the population (`EGL-27`).
@@ -171,6 +228,20 @@ def generate_deamination_segment_plots(
             reference_obs = reference_obs.sample(n=max_reads, random_state=seed).sort_values(
                 "read_id", kind="stable"
             )
+        selections.append((reference, reference_obs))
+
+    selected_overall = {read_id for _reference, frame in selections for read_id in frame["read_id"]}
+    events = _read_events_for(deamination_dir, selected_overall)
+    logger.info(
+        "Deamination overlay events for %d selected read(s) across %d reference(s): %d row(s)",
+        len(selected_overall),
+        len(selections),
+        len(events),
+    )
+
+    results: list[dict] = []
+    save_root = Path(plot_layout.categories[category])
+    for reference, reference_obs in selections:
         read_ids = list(reference_obs["read_id"])
         selected = set(read_ids)
         reference_segments = segments[segments["read_id"].isin(selected)]
