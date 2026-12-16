@@ -45,7 +45,7 @@ import shutil
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Final, Mapping
 
 import pandas as pd
 
@@ -95,6 +95,14 @@ def load_spec(path: str | Path) -> dict[str, Any]:
     sheet = spec.get("sample_sheet")
     if sheet is not None and (not isinstance(sheet, dict) or not sheet.get("path")):
         raise ProjectModelError(f"{path}: 'sample_sheet' needs a 'path'")
+    stage = spec.get("source_stage")
+    if stage is not None and stage not in SOURCE_STAGES:
+        raise ProjectModelError(
+            f"{path}: 'source_stage' must be one of {sorted(SOURCE_STAGES)}, not {stage!r}"
+        )
+    # Deliberately no setdefault for 'source_stage': spec_hash covers the whole
+    # spec, so defaulting it into every spec would change the fingerprint of
+    # specs that never mentioned it and refit models that are already frozen.
     spec.setdefault("apply_samples", dict(spec["samples"]))
     spec.setdefault("exclude_references", [])
     spec.setdefault("settings", {})
@@ -144,15 +152,39 @@ def experiment_config(
     )
 
 
-def _spatial(cfg, run_root: Path) -> tuple[Path, str | None]:
+#: Stages a project model may be fitted from and applied to, and the stage
+#: directory each one's generation pointer lives in.
+SOURCE_STAGES: Final[dict[str, str]] = {
+    "spatial": "spatial_adata_outputs",
+    "preprocess": "preprocess_adata_outputs",
+}
+DEFAULT_SOURCE_STAGE = "spatial"
+
+
+def _source_spine(
+    cfg, run_root: Path, stage: str = DEFAULT_SOURCE_STAGE
+) -> tuple[Path, str | None]:
+    """The spine to fit from or decode, and the generation it belongs to.
+
+    ``spatial`` is the default so existing models keep fitting from exactly what
+    they fitted from before. ``preprocess`` is offered because the fit does not
+    read anything the spatial stage adds: it calls ``load_spine`` and then
+    ``plan_preprocess_tasks`` with a ``passes_dedup`` / ``passes_qc`` filter
+    mask, all of which the preprocess spine carries. Measured on a real store,
+    the two spines held the same reads and the same 140 ``obs`` columns with no
+    column differing in content -- spatial's own products (autocorrelation,
+    periodogram) are sidecars beside the spine, not additions to it. Requiring
+    spatial therefore cost a stage run for no information.
+    """
     from ..cli.helpers import get_adata_paths
     from ..cli.hmm_layer_sets import _current
-    from ..constants import SPATIAL_DIR
 
-    source = getattr(get_adata_paths(cfg), "spatial_spine", None)
+    if stage not in SOURCE_STAGES:
+        raise ProjectModelError(f"source stage {stage!r} is not one of {sorted(SOURCE_STAGES)}")
+    source = getattr(get_adata_paths(cfg), f"{stage}_spine", None)
     if source is None or not Path(source).exists():
-        raise ProjectModelError(f"{run_root}: no spatial spine to decode")
-    generation, _ = _current(run_root / SPATIAL_DIR)
+        raise ProjectModelError(f"{run_root}: no {stage} spine to decode")
+    generation, _ = _current(run_root / SOURCE_STAGES[stage])
     return Path(source), generation
 
 
@@ -313,14 +345,16 @@ def fit_project_model(
     name, experiment = str(spec["name"]), str(spec["experiment"])
     cfg, run_root = experiment_config(project_dir, experiment, config_paths)
     fit_cfg = _fit_config(cfg, spec)
-    source, spatial_generation = _spatial(cfg, run_root)
+    stage = str(spec.get("source_stage") or DEFAULT_SOURCE_STAGE)
+    source, source_generation = _source_spine(cfg, run_root, stage)
     specs = _configured_model_specs(fit_cfg)
     if not specs:
         raise ProjectModelError(f"{experiment}: no HMM model for the configured signals")
     fingerprint = {
         "spec": spec_hash(spec),
         "fit_config_hashes": {s.label: hmm_fit_config_hash(s.config(fit_cfg)) for s in specs},
-        "source_generation": spatial_generation,
+        "source_generation": source_generation,
+        "source_stage": stage,
     }
     container = _container(project_dir, name)
     if not force and (container / "current.json").is_file():
@@ -412,7 +446,8 @@ def fit_project_model(
         "training": {
             "experiment": experiment,
             "run_root": str(run_root),
-            "spatial_generation": spatial_generation,
+            "source_stage": stage,
+            "source_generation": source_generation,
             "barcodes": sorted(barcodes),
             "sample_rows": {b: attributes[b] for b in sorted(barcodes)},
         },
@@ -497,7 +532,11 @@ def apply_project_model(
     for experiment in experiments:
         try:
             cfg, run_root = experiment_config(project_dir, experiment, config_paths)
-            source, spatial_generation = _spatial(cfg, run_root)
+            source, source_generation = _source_spine(
+                cfg,
+                run_root,
+                str(manifest["spec"].get("source_stage") or DEFAULT_SOURCE_STAGE),
+            )
             attributes = sample_attributes(
                 project_dir, manifest["spec"], load_spine(source), cfg, experiment
             )
@@ -522,7 +561,7 @@ def apply_project_model(
             source,
             applied,
             f"{LAYER_SET_PREFIX}{name}",
-            source_generation=spatial_generation,
+            source_generation=source_generation,
             force=force,
             project_model={
                 "name": name,

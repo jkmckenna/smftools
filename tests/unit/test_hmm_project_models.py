@@ -2,6 +2,7 @@
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
@@ -207,7 +208,11 @@ def test_fit_project_model_stores_one_model_and_reuses_it(tmp_path, monkeypatch)
     monkeypatch.setattr(
         hmm_models, "experiment_config", lambda project, experiment, paths=None: (cfg, tmp_path)
     )
-    monkeypatch.setattr(hmm_models, "_spatial", lambda cfg, run_root: (Path(spine), "spatial1"))
+    monkeypatch.setattr(
+        hmm_models,
+        "_source_spine",
+        lambda cfg, run_root, stage="spatial": (Path(spine), "spatial1"),
+    )
     spec = tmp_path / "spec.json"
     spec.write_text(
         json.dumps(
@@ -247,7 +252,11 @@ def test_apply_project_model_publishes_a_layer_set_and_reuses_it(tmp_path, monke
     monkeypatch.setattr(
         hmm_models, "experiment_config", lambda project, experiment, paths=None: (cfg, tmp_path)
     )
-    monkeypatch.setattr(hmm_models, "_spatial", lambda cfg, run_root: (Path(spine), "spatial1"))
+    monkeypatch.setattr(
+        hmm_models,
+        "_source_spine",
+        lambda cfg, run_root, stage="spatial": (Path(spine), "spatial1"),
+    )
     spec = tmp_path / "spec.json"
     spec.write_text(
         json.dumps(
@@ -287,7 +296,11 @@ def test_apply_skips_an_experiment_without_matching_samples(tmp_path, monkeypatc
     monkeypatch.setattr(
         hmm_models, "experiment_config", lambda project, experiment, paths=None: (cfg, tmp_path)
     )
-    monkeypatch.setattr(hmm_models, "_spatial", lambda cfg, run_root: (Path(spine), "spatial1"))
+    monkeypatch.setattr(
+        hmm_models,
+        "_source_spine",
+        lambda cfg, run_root, stage="spatial": (Path(spine), "spatial1"),
+    )
     spec = tmp_path / "spec.json"
     spec.write_text(
         json.dumps(
@@ -354,3 +367,67 @@ def test_fit_references_reads_tiled_and_pooled_fits_from_their_members():
     )
     with pytest.raises(hmm_models.ProjectModelError, match="spans strands"):
         hmm_models.fit_references(mixed)
+
+
+def test_source_stage_defaults_to_spatial_and_accepts_preprocess(tmp_path):
+    """A spec may fit from the preprocess spine; spatial stays the default.
+
+    The fit reads only what preprocess already carries, so requiring spatial
+    cost a stage run for no extra information.
+    """
+    from smftools.project import hmm_models
+
+    base = {
+        "name": "m",
+        "experiment": "e",
+        "samples": {"a": 1},
+        "reference_groups": {"g": ["r"]},
+    }
+
+    plain = tmp_path / "plain.json"
+    plain.write_text(json.dumps(base))
+    spec = hmm_models.load_spec(plain)
+    # Absent, not defaulted in: spec_hash covers the whole spec, so defaulting
+    # would refit every already-frozen model.
+    assert "source_stage" not in spec
+    assert hmm_models.DEFAULT_SOURCE_STAGE == "spatial"
+
+    pre = tmp_path / "pre.json"
+    pre.write_text(json.dumps({**base, "source_stage": "preprocess"}))
+    assert hmm_models.load_spec(pre)["source_stage"] == "preprocess"
+
+    bad = tmp_path / "bad.json"
+    bad.write_text(json.dumps({**base, "source_stage": "hmm"}))
+    with pytest.raises(hmm_models.ProjectModelError, match="source_stage"):
+        hmm_models.load_spec(bad)
+
+
+def test_source_spine_reads_the_requested_stage(tmp_path, monkeypatch):
+    """`_source_spine` picks the spine and generation pointer of its stage."""
+    from smftools.project import hmm_models
+
+    spines = {}
+    for stage in ("preprocess", "spatial"):
+        path = tmp_path / f"{stage}.h5ad"
+        path.write_text("")
+        spines[f"{stage}_spine"] = path
+
+    monkeypatch.setattr(hmm_models, "_current", lambda d: (d.name, None), raising=False)
+    monkeypatch.setattr(
+        "smftools.cli.helpers.get_adata_paths", lambda cfg: SimpleNamespace(**spines)
+    )
+    monkeypatch.setattr("smftools.cli.hmm_layer_sets._current", lambda d: (d.name, None))
+
+    for stage, expected_dir in (
+        ("spatial", "spatial_adata_outputs"),
+        ("preprocess", "preprocess_adata_outputs"),
+    ):
+        source, generation = hmm_models._source_spine(object(), tmp_path, stage)
+        assert source == spines[f"{stage}_spine"]
+        assert generation == expected_dir
+
+    # Default is spatial.
+    assert hmm_models._source_spine(object(), tmp_path)[0] == spines["spatial_spine"]
+
+    with pytest.raises(hmm_models.ProjectModelError, match="not one of"):
+        hmm_models._source_spine(object(), tmp_path, "latent")
