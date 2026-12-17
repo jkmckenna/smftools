@@ -328,9 +328,7 @@ def test_applied_layer_set_records_the_stage_it_decoded_from(tmp_path, monkeypat
     (applied,) = hmm_models.apply_project_model(project, "enzA", experiments=["exp"])
 
     assert seen["stage"] == "preprocess"
-    manifest = json.loads(
-        (Path(applied["spine"]).parent / "generation_manifest.json").read_text()
-    )
+    manifest = json.loads((Path(applied["spine"]).parent / "generation_manifest.json").read_text())
     assert manifest["source_generation"] == {
         "kind": "preprocess",
         "generation_id": "preprocess-gen",
