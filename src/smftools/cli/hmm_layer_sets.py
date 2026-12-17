@@ -98,6 +98,7 @@ def publish_layer_set(
     plan: str,
     *,
     source_generation: str | None = None,
+    source_stage: str = "spatial",
     force: bool = False,
     project_model: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
@@ -106,7 +107,12 @@ def publish_layer_set(
 
     ``project_model`` (`HPS-06`): ``cfg`` carries stored models to decode with
     (``_hmm_frozen_models``) and is used as given; the layer set is current while
-    the model generation, its samples and the input are."""
+    the model generation, its samples and the input are.
+
+    ``source_stage`` names the stage ``source_generation`` belongs to, and is
+    recorded as the manifest's ``source_generation.kind``. A project model may be
+    applied from the preprocess spine, so this cannot be assumed to be spatial;
+    experiment-level plans decode from spatial and leave the default."""
     from ..informatics.generation import (
         rebind_staged_spine_pointers,
         staged_generation,
@@ -157,7 +163,10 @@ def publish_layer_set(
                 "plan": plan,
                 "fit_config_hashes": hashes,
                 "project_model": project_model,
-                "source_generation": {"kind": "spatial", "generation_id": source_generation},
+                "source_generation": {
+                    "kind": source_stage,
+                    "generation_id": source_generation,
+                },
                 "rebound_spine_pointers": rebound,
                 "created_at": datetime.now(timezone.utc).isoformat(),
             }

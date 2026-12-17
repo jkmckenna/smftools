@@ -532,11 +532,8 @@ def apply_project_model(
     for experiment in experiments:
         try:
             cfg, run_root = experiment_config(project_dir, experiment, config_paths)
-            source, source_generation = _source_spine(
-                cfg,
-                run_root,
-                str(manifest["spec"].get("source_stage") or DEFAULT_SOURCE_STAGE),
-            )
+            stage = str(manifest["spec"].get("source_stage") or DEFAULT_SOURCE_STAGE)
+            source, source_generation = _source_spine(cfg, run_root, stage)
             attributes = sample_attributes(
                 project_dir, manifest["spec"], load_spine(source), cfg, experiment
             )
@@ -562,6 +559,7 @@ def apply_project_model(
             applied,
             f"{LAYER_SET_PREFIX}{name}",
             source_generation=source_generation,
+            source_stage=stage,
             force=force,
             project_model={
                 "name": name,

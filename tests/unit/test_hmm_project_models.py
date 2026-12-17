@@ -289,6 +289,54 @@ def test_apply_project_model_publishes_a_layer_set_and_reuses_it(tmp_path, monke
     assert not refit["reused"]
 
 
+def test_applied_layer_set_records_the_stage_it_decoded_from(tmp_path, monkeypatch):
+    """``source_generation.kind`` is the spec's stage, not always "spatial".
+
+    A project model fitted from preprocess is applied from preprocess, so a
+    manifest that hard-codes "spatial" misreports where the layer came from --
+    and a consumer comparing the id against the spatial pointer is comparing
+    against the wrong stage.
+    """
+    _quiet(monkeypatch)
+    spine, sheet = _two_sample_spine(tmp_path)
+    cfg = _cfg(sheet)
+    monkeypatch.setattr(
+        hmm_models, "experiment_config", lambda project, experiment, paths=None: (cfg, tmp_path)
+    )
+    seen = {}
+
+    def _spine(cfg, run_root, stage="spatial"):
+        seen["stage"] = stage
+        return Path(spine), f"{stage}-gen"
+
+    monkeypatch.setattr(hmm_models, "_source_spine", _spine)
+    spec = tmp_path / "spec.json"
+    spec.write_text(
+        json.dumps(
+            {
+                "name": "enzA",
+                "experiment": "exp",
+                "source_stage": "preprocess",
+                "samples": {"enzyme": "A", "dose": 2},
+                "apply_samples": {"enzyme": "A"},
+                "reference_groups": {"locus": ["ref"]},
+            }
+        )
+    )
+    project = tmp_path / "project"
+    hmm_models.fit_project_model(project, spec)
+    (applied,) = hmm_models.apply_project_model(project, "enzA", experiments=["exp"])
+
+    assert seen["stage"] == "preprocess"
+    manifest = json.loads(
+        (Path(applied["spine"]).parent / "generation_manifest.json").read_text()
+    )
+    assert manifest["source_generation"] == {
+        "kind": "preprocess",
+        "generation_id": "preprocess-gen",
+    }
+
+
 def test_apply_skips_an_experiment_without_matching_samples(tmp_path, monkeypatch):
     _quiet(monkeypatch)
     spine, sheet = _two_sample_spine(tmp_path)
